@@ -1,0 +1,118 @@
+version: '3.9'
+
+services:
+  # ================================
+  # AI Guardian Backend API
+  # ================================
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: ai-guardian-backend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://guardian:guardian_pass@172.22.216.44:5432/ai_guardian
+      DATABASE_HOST: 172.22.216.44
+      DATABASE_PORT: 5432
+      DATABASE_USER: guardian
+      DATABASE_PASSWORD: guardian_pass
+      DATABASE_NAME: ai_guardian
+      REDIS_URL: redis://redis:6379
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      AI_ENGINE_URL: http://ai-engine:8000
+      POLKADOT_RPC_URL: ${POLKADOT_RPC_URL:-wss://rpc.polkadot.io}
+      SERVICE_PRIVATE_KEY: ${SERVICE_PRIVATE_KEY:-//Alice}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+    volumes:
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - guardian-network
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/api/v1/health', r => process.exit(r.statusCode === 200 ? 0 : 1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ================================
+  # PostgreSQL Database
+  # ================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: ai-guardian-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: guardian
+      POSTGRES_PASSWORD: guardian_pass
+      POSTGRES_DB: ai_guardian
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - guardian-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guardian -d ai_guardian"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ================================
+  # Redis Cache & Queue
+  # ================================
+  redis:
+    image: redis:7-alpine
+    container_name: ai-guardian-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - guardian-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ================================
+  # Redis Commander (Dev UI)
+  # ================================
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: ai-guardian-redis-ui
+    restart: unless-stopped
+    profiles: ["dev"]
+    ports:
+      - "8081:8081"
+    environment:
+      REDIS_HOSTS: local:redis:6379
+    networks:
+      - guardian-network
+    depends_on:
+      - redis
+
+networks:
+  guardian-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
